@@ -13,7 +13,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from ai_client import parse_gemini_response, parse_openai_response
+from unittest.mock import patch
+
+from ai_client import _APIError, analyze_selection, parse_gemini_response, parse_openai_response
 from capture import ScreenCapture, compute_bounding_box, crop_capture
 from config import AppConfig, load_config, save_config
 from hotkey import MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, parse_hotkey
@@ -72,6 +74,25 @@ class CoreTests(unittest.TestCase):
         )
         cropped = crop_capture(cap, QRectF(100, 100, 200, 100))
         self.assertEqual(cropped.size, (300, 150))
+
+    def test_gemini_retries_without_grounding_on_429(self) -> None:
+        calls: list[dict] = []
+
+        def fake_post(url, payload, headers, timeout=45):
+            calls.append(dict(payload))
+            if "tools" in payload:
+                raise _APIError("You exceeded your current quota", status_code=429)
+            return {"candidates": [{"content": {"parts": [{"text": "Fallback OK"}]}}]}
+
+        cfg = AppConfig(provider="gemini", gemini_api_key="test-key", use_grounding=True)
+        img = Image.new("RGB", (64, 64), (10, 20, 30))
+        with patch("ai_client._http_post_json", side_effect=fake_post):
+            res = analyze_selection(cfg, img, "Identify")
+
+        self.assertEqual(res.text, "Fallback OK")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("tools", calls[0])
+        self.assertNotIn("tools", calls[1])
 
     def test_parse_gemini_and_openai_responses(self) -> None:
         gemini_payload = {

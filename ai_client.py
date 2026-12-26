@@ -10,7 +10,6 @@ from typing import Any
 
 from PIL import Image
 
-from capture import pil_to_png_bytes
 from config import AppConfig
 
 
@@ -36,7 +35,10 @@ class AIResponse:
     citations: list[Citation] = field(default_factory=list)
 
 
-def _prepare_png_b64(image: Image.Image, max_side: int = 1600) -> str:
+def _prepare_image_b64(image: Image.Image, max_side: int = 1280) -> tuple[str, str]:
+    """Encode image as compact crisp JPEG (5-10x smaller & faster than PNG for vision APIs)."""
+    from io import BytesIO
+
     work = image.convert("RGB")
     if max(work.width, work.height) > max_side:
         ratio = max_side / float(max(work.width, work.height))
@@ -44,7 +46,15 @@ def _prepare_png_b64(image: Image.Image, max_side: int = 1600) -> str:
             (max(1, int(work.width * ratio)), max(1, int(work.height * ratio))),
             Image.Resampling.LANCZOS,
         )
-    return base64.b64encode(pil_to_png_bytes(work)).decode("ascii")
+    buf = BytesIO()
+    work.save(buf, format="JPEG", quality=88, optimize=True)
+    return "image/jpeg", base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+class _APIError(RuntimeError):
+    def __init__(self, message: str, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], timeout: int = 45) -> dict[str, Any]:
@@ -65,9 +75,11 @@ def _http_post_json(url: str, payload: dict[str, Any], headers: dict[str, str], 
         except Exception:
             pass
         detail = _extract_error_message(body) or f"HTTP {exc.code}: {exc.reason}"
-        raise RuntimeError(detail) from exc
+        raise _APIError(detail, status_code=exc.code) from exc
     except urllib.error.URLError as exc:
-        raise RuntimeError(f"Network error: {exc.reason}") from exc
+        raise _APIError(f"Network error: {exc.reason}") from exc
+    except TimeoutError as exc:
+        raise _APIError("Request timed out. Try switching Model to 'gemini-flash-lite-latest' in Settings.") from exc
 
 
 def _extract_error_message(body: str) -> str:
@@ -140,14 +152,14 @@ def analyze_selection(
     if cfg.provider == "disabled":
         raise RuntimeError("AI lookup is disabled in Settings. Add an API key to enable it.")
 
-    img_b64 = _prepare_png_b64(image)
+    mime_type, img_b64 = _prepare_image_b64(image)
     history = history or []
 
     if cfg.provider == "gemini":
         api_key = cfg.effective_api_key()
         if not api_key:
             raise RuntimeError("No Gemini API key configured. Open Settings to add one.")
-        model = (cfg.model or "gemini-flash-latest").strip()
+        model = (cfg.model or "gemini-flash-lite-latest").strip()
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/"
             f"{urllib.parse.quote(model, safe='')}:generateContent"
@@ -159,7 +171,7 @@ def analyze_selection(
                 {
                     "role": "user",
                     "parts": [
-                        {"inline_data": {"mime_type": "image/png", "data": img_b64}},
+                        {"inline_data": {"mime_type": mime_type, "data": img_b64}},
                         {"text": prompt},
                     ],
                 }
@@ -171,7 +183,7 @@ def analyze_selection(
                 {
                     "role": "user",
                     "parts": [
-                        {"inline_data": {"mime_type": "image/png", "data": img_b64}},
+                        {"inline_data": {"mime_type": mime_type, "data": img_b64}},
                         {"text": first_user},
                     ],
                 }
@@ -189,7 +201,34 @@ def analyze_selection(
         if cfg.use_grounding:
             payload["tools"] = [{"google_search": {}}]
 
-        resp = _http_post_json(url, payload, headers={"x-goog-api-key": api_key})
+        headers = {"x-goog-api-key": api_key}
+        try:
+            resp = _http_post_json(url, payload, headers=headers, timeout=25)
+        except _APIError as exc:
+            # Free-tier Gemini keys often have 0 quota for google_search grounding while
+            # regular multimodal calls still succeed — retry once cleanly without grounding.
+            if cfg.use_grounding and exc.status_code in (400, 403, 429):
+                payload.pop("tools", None)
+                try:
+                    resp = _http_post_json(url, payload, headers=headers, timeout=25)
+                except _APIError as inner_exc:
+                    if inner_exc.status_code is None and model != "gemini-flash-lite-latest":
+                        fallback_url = (
+                            "https://generativelanguage.googleapis.com/v1beta/models/"
+                            "gemini-flash-lite-latest:generateContent"
+                        )
+                        resp = _http_post_json(fallback_url, payload, headers=headers, timeout=25)
+                    else:
+                        raise
+            elif exc.status_code is None and "timed out" in str(exc).lower() and model != "gemini-flash-lite-latest":
+                payload.pop("tools", None)
+                fallback_url = (
+                    "https://generativelanguage.googleapis.com/v1beta/models/"
+                    "gemini-flash-lite-latest:generateContent"
+                )
+                resp = _http_post_json(fallback_url, payload, headers=headers, timeout=25)
+            else:
+                raise
         return parse_gemini_response(resp)
 
     if cfg.provider in ("openai", "custom"):
@@ -206,7 +245,7 @@ def analyze_selection(
 
         url = f"{base_url}/chat/completions"
         messages: list[dict[str, Any]] = [{"role": "system", "content": SYSTEM_INSTRUCTION}]
-        data_url = f"data:image/png;base64,{img_b64}"
+        data_url = f"data:{mime_type};base64,{img_b64}"
 
         if not history:
             messages.append(

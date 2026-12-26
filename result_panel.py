@@ -471,20 +471,27 @@ class ResultPanel(QWidget):
         self._answer_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         layout.addWidget(self._answer_view)
 
-        # Error / Settings recovery row
+        # Error / Settings recovery row (stacked cleanly so long URLs never clip buttons)
         self._error_box = QWidget()
-        err_layout = QHBoxLayout(self._error_box)
+        self._error_box.setObjectName("ErrorBox")
+        err_layout = QVBoxLayout(self._error_box)
         err_layout.setContentsMargins(0, 0, 0, 0)
-        err_layout.setSpacing(8)
+        err_layout.setSpacing(6)
         self._error_label = QLabel("")
         self._error_label.setObjectName("ErrorBanner")
         self._error_label.setWordWrap(True)
-        err_layout.addWidget(self._error_label, 1)
-        fix_btn = QPushButton("Settings")
+        self._error_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self._error_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+        err_layout.addWidget(self._error_label)
+        err_btn_row = QHBoxLayout()
+        err_btn_row.setContentsMargins(0, 0, 0, 0)
+        err_btn_row.addStretch(1)
+        fix_btn = QPushButton("Open Settings")
         fix_btn.setObjectName("ActionBtn")
         fix_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         fix_btn.clicked.connect(self.open_settings_requested.emit)
-        err_layout.addWidget(fix_btn)
+        err_btn_row.addWidget(fix_btn)
+        err_layout.addLayout(err_btn_row)
         self._error_box.hide()
         layout.addWidget(self._error_box)
 
@@ -732,6 +739,7 @@ class ResultPanel(QWidget):
                 self._answer_view.setHtml(
                     '<div style="color:#94A3B8;">Could not get an AI response. You can still use <b>Google Lens</b> or <b>Copy Text</b> above.</div>'
                 )
+            self.adjustSize()
 
         self._start_worker(
             lambda: analyze_selection(cfg_snapshot, self._image, prompt, history_snapshot),

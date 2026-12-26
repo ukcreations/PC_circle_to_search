@@ -12,7 +12,7 @@ CONFIG_DIR = Path(os.environ.get("APPDATA", Path.home())) / "CircleToSearch"
 CONFIG_PATH = CONFIG_DIR / "config.json"
 
 DEFAULT_MODEL_BY_PROVIDER = {
-    "gemini": "gemini-flash-latest",
+    "gemini": "gemini-flash-lite-latest",
     "openai": "gpt-4o-mini",
     "custom": "llava",
     "disabled": "",
@@ -27,8 +27,8 @@ class AppConfig:
     openai_api_key: str = ""
     custom_api_key: str = ""
     custom_base_url: str = "http://localhost:11434/v1"
-    model: str = "gemini-flash-latest"
-    use_grounding: bool = True
+    model: str = "gemini-flash-lite-latest"
+    use_grounding: bool = False
     auto_analyze: bool = True
     default_mode: str = "circle"  # "circle" | "box"
     show_overlay_hint: bool = True
