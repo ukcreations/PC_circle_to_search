@@ -7,26 +7,42 @@ from pathlib import Path
 from typing import Callable
 
 from PIL import Image
-from PySide6.QtCore import QPoint, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import (
+    QEasingCurve,
+    QPoint,
+    QPointF,
+    QPropertyAnimation,
+    QRectF,
+    Qt,
+    QThread,
+    QTimer,
+    QUrl,
+    QVariantAnimation,
+    Signal,
+)
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
+    QFont,
     QGuiApplication,
     QKeyEvent,
+    QLinearGradient,
     QMouseEvent,
+    QPainter,
+    QPen,
     QPixmap,
 )
-from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import (
     QFileDialog,
     QFrame,
-    QGraphicsDropShadowEffect,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QLineEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
+    QStackedWidget,
     QTextBrowser,
     QVBoxLayout,
     QWidget,
@@ -35,6 +51,7 @@ from PySide6.QtWidgets import (
 from ai_client import AIResponse, Citation, analyze_selection
 from capture import pil_to_qimage
 from config import AppConfig
+from glass import apply_frosted_glass
 from ocr import run_windows_ocr
 
 
@@ -42,28 +59,23 @@ def _markdown_to_safe_html(text: str) -> str:
     """Convert basic Markdown (bold, inline code, code blocks, bullets, links) safely to HTML."""
     escaped = html.escape(text)
 
-    # Fenced code blocks
     def _code_block(match: re.Match[str]) -> str:
         code = match.group(1).strip("\n")
         return (
-            '<pre style="background:#0B1120;border:1px solid #233046;'
+            '<pre style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.12);'
             'border-radius:8px;padding:8px 10px;font-family:Consolas,monospace;'
-            f'font-size:9pt;color:#E2E8F0;white-space:pre-wrap;">{code}</pre>'
+            f'font-size:9pt;color:#FAFAFA;white-space:pre-wrap;">{code}</pre>'
         )
 
     escaped = re.sub(r"```[a-zA-Z0-9_-]*\n(.*?)```", _code_block, escaped, flags=re.DOTALL)
-    # Inline code
     escaped = re.sub(
         r"`([^`\n]+)`",
-        r'<code style="background:#1A2438;color:#93C5FD;padding:1px 4px;border-radius:4px;font-family:Consolas,monospace;">\1</code>',
+        r'<code style="background:rgba(255,255,255,0.12);color:#FFFFFF;padding:1px 5px;border-radius:4px;font-family:Consolas,monospace;">\1</code>',
         escaped,
     )
-    # Bold
-    escaped = re.sub(r"\*\*([^\*\n]+)\*\*", r'<b style="color:#F8FAFC;">\1</b>', escaped)
-    # Italic (single asterisk not inside words)
+    escaped = re.sub(r"\*\*([^\*\n]+)\*\*", r'<b style="color:#FFFFFF;">\1</b>', escaped)
     escaped = re.sub(r"(?<!\*)\*([^\*\n]+)\*(?!\*)", r"<i>\1</i>", escaped)
 
-    # Line-by-line bullet & heading formatting
     lines = escaped.splitlines()
     out: list[str] = []
     in_list = False
@@ -79,7 +91,7 @@ def _markdown_to_safe_html(text: str) -> str:
                 out.append("</ul>")
                 in_list = False
             heading = re.sub(r"^#{1,3}\s+", "", stripped)
-            out.append(f'<div style="color:#F8FAFC;font-weight:600;margin:8px 0 3px 0;">{heading}</div>')
+            out.append(f'<div style="color:#FFFFFF;font-weight:600;margin:8px 0 3px 0;">{heading}</div>')
         else:
             if in_list:
                 out.append("</ul>")
@@ -109,155 +121,302 @@ class _WorkerThread(QThread):
             self.failed.emit(str(exc))
 
 
+class SlidingSegmentedSwitch(QWidget):
+    """Frosted glass segmented switch with a smooth, sluggish sliding pill indicator."""
+
+    tab_changed = Signal(int)
+
+    def __init__(self, labels: tuple[str, str], parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self._labels = labels
+        self._index = 0
+        self._pos = 0.0  # 0.0 -> first tab, 1.0 -> second tab
+        self._hover_idx: int | None = None
+        self.setFixedHeight(40)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
+        self.setFocusPolicy(Qt.FocusPolicy.TabFocus)
+
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(520)  # Deliberately unhurried, silky-sluggish glide
+        self._anim.setEasingCurve(QEasingCurve.Type.OutQuart)
+        self._anim.valueChanged.connect(self._on_anim_value)
+
+    def current_index(self) -> int:
+        return self._index
+
+    def set_index(self, index: int, animate: bool = True, emit_signal: bool = True) -> None:
+        index = max(0, min(len(self._labels) - 1, index))
+        changed = index != self._index
+        self._index = index
+        target = float(index)
+        self._anim.stop()
+        if animate:
+            self._anim.setStartValue(self._pos)
+            self._anim.setEndValue(target)
+            self._anim.start()
+        else:
+            self._pos = target
+            self.update()
+        if changed and emit_signal:
+            self.tab_changed.emit(index)
+
+    def _on_anim_value(self, value: object) -> None:
+        self._pos = float(value)
+        self.update()
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        half = self.width() * 0.5
+        idx = 0 if event.position().x() < half else 1
+        if idx != self._hover_idx:
+            self._hover_idx = idx
+            self.update()
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        self._hover_idx = None
+        self.update()
+        super().leaveEvent(event)
+
+    def mousePressEvent(self, event: QMouseEvent) -> None:  # noqa: N802
+        if event.button() == Qt.MouseButton.LeftButton:
+            idx = 0 if event.position().x() < (self.width() * 0.5) else 1
+            self.set_index(idx, animate=True, emit_signal=True)
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:  # noqa: N802
+        if event.key() in (Qt.Key.Key_Left, Qt.Key.Key_Right, Qt.Key.Key_Space):
+            self.set_index(1 - self._index, animate=True, emit_signal=True)
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+    def paintEvent(self, _event) -> None:  # noqa: N802
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+
+        rect = QRectF(0.5, 0.5, self.width() - 1.0, self.height() - 1.0)
+        # Outer frosted glass track
+        track_grad = QLinearGradient(0, 0, 0, rect.height())
+        track_grad.setColorAt(0.0, QColor(0, 0, 0, 128))
+        track_grad.setColorAt(1.0, QColor(18, 18, 22, 110))
+        p.setBrush(track_grad)
+        p.setPen(QPen(QColor(255, 255, 255, 34), 1))
+        p.drawRoundedRect(rect, 12, 12)
+
+        # Hover wash on inactive side
+        pad = 4.0
+        inner_w = self.width() - pad * 2.0
+        seg_w = inner_w * 0.5
+        seg_h = self.height() - pad * 2.0
+
+        if self._hover_idx is not None and self._hover_idx != self._index:
+            hx = pad + seg_w * self._hover_idx
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 18))
+            p.drawRoundedRect(QRectF(hx, pad, seg_w, seg_h), 9, 9)
+
+        # Sliding luminous alabaster glass pill
+        thumb_x = pad + seg_w * self._pos
+        thumb_rect = QRectF(thumb_x, pad, seg_w, seg_h)
+        thumb_grad = QLinearGradient(thumb_rect.topLeft(), thumb_rect.bottomLeft())
+        thumb_grad.setColorAt(0.0, QColor(255, 255, 255, 248))
+        thumb_grad.setColorAt(1.0, QColor(228, 228, 232, 236))
+        p.setBrush(thumb_grad)
+        p.setPen(QPen(QColor(255, 255, 255, 255), 0.8))
+        p.drawRoundedRect(thumb_rect, 9, 9)
+
+        # Tab labels (smooth ink transition as thumb passes underneath)
+        font = QFont("Segoe UI Variable", 9, QFont.Weight.DemiBold)
+        if not font.exactMatch():
+            font = QFont("Segoe UI", 9, QFont.Weight.DemiBold)
+        p.setFont(font)
+
+        for i, label in enumerate(self._labels):
+            dist = min(1.0, abs(self._pos - float(i)))
+            # Blend #09090B (active on white thumb) -> #D4D4D8 (inactive on dark glass)
+            r = int(9 + (212 - 9) * dist)
+            g = int(9 + (212 - 9) * dist)
+            b = int(11 + (216 - 11) * dist)
+            p.setPen(QColor(r, g, b))
+            seg_rect = QRectF(pad + seg_w * i, pad, seg_w, seg_h)
+            p.drawText(seg_rect, Qt.AlignmentFlag.AlignCenter, label)
+
+
 _SHEET_STYLESHEET = """
 QWidget#RootContainer {
-    background-color: rgba(12, 16, 25, 246);
-    border: 1px solid #26334A;
-    border-radius: 16px;
+    background-color: qlineargradient(
+        x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(20, 20, 24, 148),
+        stop:0.12 rgba(8, 8, 10, 144),
+        stop:1 rgba(4, 4, 6, 158)
+    );
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 8px;
+}
+QWidget#TabPage {
+    background: transparent;
 }
 QLabel {
-    color: #E2E8F0;
+    color: #F4F4F5;
     font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
     background: transparent;
 }
 QLabel#TitleLabel {
-    color: #F8FAFC;
+    color: #FFFFFF;
     font-size: 10.5pt;
     font-weight: 600;
 }
 QLabel#MetaPill {
-    background-color: #161F30;
-    color: #94A3B8;
-    border: 1px solid #243248;
-    border-radius: 8px;
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #D4D4D8;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 7px;
     padding: 2px 8px;
     font-size: 8pt;
 }
 QLabel#StatusLine {
-    background-color: transparent;
-    color: #64748B;
-    border: 1px solid transparent;
+    background-color: rgba(0, 0, 0, 0.30);
+    color: #D4D4D8;
+    border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: 7px;
-    padding: 3px 8px;
+    padding: 3px 9px;
     font-size: 8.2pt;
     min-height: 22px;
 }
 QLabel#StatusLine[tone="info"] {
-    background-color: #13253B;
-    color: #93C5FD;
-    border: 1px solid #254B75;
+    background-color: rgba(255, 255, 255, 0.10);
+    color: #FFFFFF;
+    border: 1px solid rgba(255, 255, 255, 0.20);
 }
 QLabel#StatusLine[tone="success"] {
-    background-color: #0F2922;
-    color: #6EE7B7;
-    border: 1px solid #1E5A49;
+    background-color: rgba(16, 185, 129, 0.18);
+    color: #A7F3D0;
+    border: 1px solid rgba(16, 185, 129, 0.42);
 }
 QLabel#StatusLine[tone="error"] {
-    background-color: #2A161A;
-    color: #FCA5A5;
-    border: 1px solid #5B232C;
+    background-color: rgba(239, 68, 68, 0.18);
+    color: #FECACA;
+    border: 1px solid rgba(239, 68, 68, 0.42);
 }
 QLabel#ErrorBanner {
-    background-color: #2A161A;
-    color: #FCA5A5;
-    border: 1px solid #5B232C;
+    background-color: rgba(239, 68, 68, 0.16);
+    color: #FECACA;
+    border: 1px solid rgba(239, 68, 68, 0.38);
     border-radius: 8px;
     padding: 8px 10px;
-    font-size: 8.8pt;
+    font-size: 8.6pt;
 }
 QFrame#PreviewFrame {
-    background-color: #080B12;
-    border: 1px solid #1E293B;
+    background-color: rgba(0, 0, 0, 0.42);
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 10px;
 }
 QPushButton#IconBtn {
-    background: transparent;
-    color: #94A3B8;
+    background-color: transparent;
+    color: #D4D4D8;
     border: 1px solid transparent;
     border-radius: 7px;
-    font-size: 11pt;
+    font-size: 10.5pt;
     min-width: 28px;
     max-width: 28px;
     min-height: 28px;
     max-height: 28px;
 }
 QPushButton#IconBtn:hover {
-    background-color: #1E293B;
-    color: #F8FAFC;
+    background-color: rgba(255, 255, 255, 0.14);
+    color: #FFFFFF;
+}
+QPushButton#IconBtn:checked {
+    background-color: rgba(255, 255, 255, 0.20);
+    border: 1px solid rgba(255, 255, 255, 0.36);
+    color: #FFFFFF;
 }
 QPushButton#IconBtn:focus {
-    border: 1px solid #60A5FA;
+    border: 1px solid rgba(255, 255, 255, 0.55);
 }
 QPushButton#ActionPrimary {
-    background-color: #2563EB;
-    color: #FFFFFF;
-    border: 1px solid #3B82F6;
+    background-color: #F4F4F5;
+    color: #09090B;
+    border: 1px solid #FFFFFF;
     border-radius: 9px;
-    padding: 6px 12px;
+    padding: 7px 14px;
     font-size: 8.8pt;
     font-weight: 600;
 }
 QPushButton#ActionPrimary:hover {
-    background-color: #3B82F6;
+    background-color: #FFFFFF;
 }
 QPushButton#ActionPrimary:pressed {
-    background-color: #1D4ED8;
+    background-color: #D4D4D8;
+}
+QPushButton#ActionPrimary:disabled {
+    background-color: rgba(255, 255, 255, 0.28);
+    color: rgba(9, 9, 11, 0.60);
+    border-color: transparent;
 }
 QPushButton#ActionBtn {
-    background-color: #161E2E;
-    color: #E2E8F0;
-    border: 1px solid #26334A;
+    background-color: rgba(255, 255, 255, 0.08);
+    color: #F4F4F5;
+    border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 9px;
-    padding: 6px 10px;
-    font-size: 8.6pt;
+    padding: 6px 11px;
+    font-size: 8.5pt;
     font-weight: 500;
 }
 QPushButton#ActionBtn:hover {
-    background-color: #1E293E;
-    border-color: #3B4F72;
+    background-color: rgba(255, 255, 255, 0.15);
+    border-color: rgba(255, 255, 255, 0.28);
     color: #FFFFFF;
 }
 QPushButton#ActionBtn:pressed {
-    background-color: #0F172A;
+    background-color: rgba(255, 255, 255, 0.05);
 }
 QPushButton#ActionBtn:focus, QPushButton#ActionPrimary:focus, QPushButton#ChipBtn:focus {
-    border: 1px solid #60A5FA;
+    border: 1px solid rgba(255, 255, 255, 0.58);
 }
 QPushButton#ChipBtn {
-    background-color: #111827;
-    color: #CBD5E1;
-    border: 1px solid #243044;
+    background-color: rgba(255, 255, 255, 0.07);
+    color: #E4E4E7;
+    border: 1px solid rgba(255, 255, 255, 0.13);
     border-radius: 12px;
-    padding: 4px 10px;
+    padding: 4px 11px;
     font-size: 8.2pt;
     font-weight: 500;
 }
 QPushButton#ChipBtn:hover {
-    background-color: #1E293B;
-    color: #F8FAFC;
-    border-color: #475569;
+    background-color: rgba(255, 255, 255, 0.16);
+    color: #FFFFFF;
+    border-color: rgba(255, 255, 255, 0.28);
 }
 QTextBrowser#AnswerView {
-    background-color: #101623;
-    color: #E2E8F0;
-    border: 1px solid #1F2B40;
+    background-color: rgba(0, 0, 0, 0.38);
+    color: #FAFAFA;
+    border: 1px solid rgba(255, 255, 255, 0.11);
     border-radius: 10px;
     padding: 10px;
     font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
-    font-size: 9.2pt;
-    selection-background-color: #2563EB;
+    font-size: 9.1pt;
+    selection-background-color: rgba(255, 255, 255, 0.24);
 }
 QLineEdit#AskInput {
-    background-color: #0F1522;
-    color: #F8FAFC;
-    border: 1px solid #26334A;
+    background-color: rgba(0, 0, 0, 0.34);
+    color: #FFFFFF;
+    border: 1px solid rgba(255, 255, 255, 0.15);
     border-radius: 10px;
-    padding: 7px 10px;
+    padding: 7px 11px;
     font-size: 9pt;
     font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
+    selection-background-color: rgba(255, 255, 255, 0.24);
+}
+QLineEdit#AskInput:hover {
+    border-color: rgba(255, 255, 255, 0.26);
 }
 QLineEdit#AskInput:focus {
-    border: 1px solid #60A5FA;
+    background-color: rgba(0, 0, 0, 0.48);
+    border: 1px solid rgba(255, 255, 255, 0.56);
 }
 QScrollBar:horizontal {
     background: transparent;
@@ -265,7 +424,7 @@ QScrollBar:horizontal {
     margin: 0 4px;
 }
 QScrollBar::handle:horizontal {
-    background: #334155;
+    background: rgba(255, 255, 255, 0.24);
     border-radius: 3px;
     min-width: 24px;
 }
@@ -278,7 +437,7 @@ QScrollBar:vertical {
     margin: 4px 0;
 }
 QScrollBar::handle:vertical {
-    background: #334155;
+    background: rgba(255, 255, 255, 0.24);
     border-radius: 3px;
     min-height: 24px;
 }
@@ -289,7 +448,7 @@ QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
 
 
 class ResultPanel(QWidget):
-    """Floating draggable Circle-to-Search answer sheet anchored near the selection."""
+    """True-black frosted glass popup defaulting to Copy Text, with sluggish sliding Lens tab."""
 
     open_settings_requested = Signal()
 
@@ -305,21 +464,23 @@ class ResultPanel(QWidget):
         self._qimage = pil_to_qimage(image)
         self._cfg = cfg
         self._ocr_text: str | None = None
+        self._ocr_running = False
+        self._lens_ai_started = False
         self._history: list[tuple[str, str]] = []
         self._pending_prompt: str | None = None
         self._workers: set[_WorkerThread] = set()
         self._closed = False
         self._drag_offset: QPoint | None = None
         self._dots = 0
+        self._pinned = False
+        self._fade_anim: QPropertyAnimation | None = None
 
-        self.setWindowFlags(
-            Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.Tool
-        )
+        self.setWindowTitle("Circle to Search")
+        # Normal window Z-order so clicking other apps cleanly moves this behind them.
+        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Window)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
-        self.setFixedWidth(460)
+        self.setFixedWidth(468)
         self.setStyleSheet(_SHEET_STYLESHEET)
 
         self._loading_timer = QTimer(self)
@@ -331,29 +492,33 @@ class ResultPanel(QWidget):
         self._build_ui()
         self.adjustSize()
         self._position_near(anchor_global)
+        self._glass_applied = apply_frosted_glass(
+            self, backdrop="acrylic", tint_aabbggrr=0x78060608
+        )
+
+        # Default behavior: stay on Copy Text and immediately extract & copy text
+        self._init_ocr_timer = QTimer(self)
+        self._init_ocr_timer.setSingleShot(True)
+        self._init_ocr_timer.timeout.connect(lambda: self._run_ocr(open_search=False))
+        self._init_ocr_timer.start(80)
 
     def _build_ui(self) -> None:
         outer = QVBoxLayout(self)
-        outer.setContentsMargins(12, 12, 12, 12)
+        outer.setContentsMargins(0, 0, 0, 0)
 
         root = QWidget()
         root.setObjectName("RootContainer")
-        shadow = QGraphicsDropShadowEffect(root)
-        shadow.setBlurRadius(28)
-        shadow.setOffset(0, 10)
-        shadow.setColor(QColor(0, 0, 0, 150))
-        root.setGraphicsEffect(shadow)
         outer.addWidget(root)
 
         layout = QVBoxLayout(root)
-        layout.setContentsMargins(14, 12, 14, 14)
+        layout.setContentsMargins(16, 14, 16, 16)
         layout.setSpacing(10)
 
         # Header (draggable)
         header = QHBoxLayout()
         header.setSpacing(8)
         ring = QLabel("◉")
-        ring.setStyleSheet("color: #818CF8; font-size: 13pt; font-weight: bold;")
+        ring.setStyleSheet("color: #FFFFFF; font-size: 12.5pt; font-weight: bold;")
         header.addWidget(ring)
 
         title = QLabel("Circle to Search")
@@ -365,6 +530,15 @@ class ResultPanel(QWidget):
         dim_pill = QLabel(f"{self._image.width} × {self._image.height}")
         dim_pill.setObjectName("MetaPill")
         header.addWidget(dim_pill)
+
+        self._pin_btn = QPushButton("⌖")
+        self._pin_btn.setObjectName("IconBtn")
+        self._pin_btn.setCheckable(True)
+        self._pin_btn.setChecked(False)
+        self._pin_btn.setToolTip("Pin on top (off by default)")
+        self._pin_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._pin_btn.toggled.connect(self._toggle_pin)
+        header.addWidget(self._pin_btn)
 
         gear_btn = QPushButton("⚙")
         gear_btn.setObjectName("IconBtn")
@@ -390,62 +564,98 @@ class ResultPanel(QWidget):
 
         thumb = QLabel()
         pix = QPixmap.fromImage(self._qimage)
-        scaled = pix.scaled(364, 140, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
+        scaled = pix.scaled(412, 132, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
         thumb.setPixmap(scaled)
         thumb.setAlignment(Qt.AlignmentFlag.AlignCenter)
         pf_layout.addWidget(thumb)
         layout.addWidget(preview_frame)
 
-        # Primary Action Strip
-        actions = QHBoxLayout()
-        actions.setSpacing(6)
+        # Sliding mode switcher: Copy Text (default) | Lens
+        self._mode_switch = SlidingSegmentedSwitch(("Copy Text", "Lens"))
+        self._mode_switch.tab_changed.connect(self._on_tab_changed)
+        layout.addWidget(self._mode_switch)
 
-        self._lens_btn = QPushButton("Google Lens")
-        self._lens_btn.setObjectName("ActionPrimary")
-        self._lens_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._lens_btn.setToolTip("Copy image to clipboard and open Google Lens")
-        self._lens_btn.clicked.connect(self._open_google_lens)
-        actions.addWidget(self._lens_btn)
-
-        self._ocr_btn = QPushButton("Copy Text")
-        self._ocr_btn.setObjectName("ActionBtn")
-        self._ocr_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._ocr_btn.setToolTip("Offline Windows OCR — extract and copy text")
-        self._ocr_btn.clicked.connect(lambda: self._run_ocr(open_search=False))
-        actions.addWidget(self._ocr_btn)
-
-        self._search_btn = QPushButton("Search")
-        self._search_btn.setObjectName("ActionBtn")
-        self._search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._search_btn.setToolTip("Extract text and search on Google")
-        self._search_btn.clicked.connect(lambda: self._run_ocr(open_search=True))
-        actions.addWidget(self._search_btn)
-
-        save_btn = QPushButton("Save")
-        save_btn.setObjectName("ActionBtn")
-        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        save_btn.setToolTip("Save cropped image as PNG")
-        save_btn.clicked.connect(self._save_image)
-        actions.addWidget(save_btn)
-
-        copy_img_btn = QPushButton("Copy Img")
-        copy_img_btn.setObjectName("ActionBtn")
-        copy_img_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        copy_img_btn.setToolTip("Copy cropped image to clipboard")
-        copy_img_btn.clicked.connect(self._copy_image_only)
-        actions.addWidget(copy_img_btn)
-
-        layout.addLayout(actions)
-
-        # Reserved slim status bar (never overlaps or shifts layout)
-        self._toast = QLabel("Tip: Click Copy Text (offline OCR) or Google Lens.")
+        # Fixed non-overlapping status strip
+        self._toast = QLabel("Extracting text with exact indentation…")
         self._toast.setObjectName("StatusLine")
-        self._toast.setProperty("tone", "idle")
+        self._toast.setProperty("tone", "info")
         self._toast.setWordWrap(False)
         self._toast.setFixedHeight(26)
         layout.addWidget(self._toast)
 
-        # AI Quick Chips
+        # Stacked content (opacity effect attached only during tab transitions so buttons stay crisp)
+        self._stack = QStackedWidget()
+        layout.addWidget(self._stack)
+
+        # === Page 0: Copy Text (default) ===
+        copy_page = QWidget()
+        copy_page.setObjectName("TabPage")
+        copy_layout = QVBoxLayout(copy_page)
+        copy_layout.setContentsMargins(0, 0, 0, 0)
+        copy_layout.setSpacing(8)
+
+        self._ocr_view = QTextBrowser()
+        self._ocr_view.setObjectName("AnswerView")
+        self._ocr_view.setLineWrapMode(QTextBrowser.LineWrapMode.NoWrap)
+        self._ocr_view.setMinimumHeight(148)
+        self._ocr_view.setMaximumHeight(240)
+        self._ocr_view.setHtml('<div style="color:#D4D4D8;">Reading text…</div>')
+        copy_layout.addWidget(self._ocr_view)
+
+        copy_actions = QHBoxLayout()
+        copy_actions.setSpacing(7)
+
+        self._ocr_btn = QPushButton("Copy Again")
+        self._ocr_btn.setObjectName("ActionPrimary")
+        self._ocr_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ocr_btn.clicked.connect(lambda: self._run_ocr(open_search=False))
+        copy_actions.addWidget(self._ocr_btn)
+
+        self._search_btn = QPushButton("Search Text")
+        self._search_btn.setObjectName("ActionBtn")
+        self._search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._search_btn.clicked.connect(lambda: self._run_ocr(open_search=True))
+        copy_actions.addWidget(self._search_btn)
+
+        copy_img_btn = QPushButton("Copy Img")
+        copy_img_btn.setObjectName("ActionBtn")
+        copy_img_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        copy_img_btn.clicked.connect(self._copy_image_only)
+        copy_actions.addWidget(copy_img_btn)
+
+        save_btn = QPushButton("Save")
+        save_btn.setObjectName("ActionBtn")
+        save_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        save_btn.clicked.connect(self._save_image)
+        copy_actions.addWidget(save_btn)
+
+        copy_layout.addLayout(copy_actions)
+        self._stack.addWidget(copy_page)
+
+        # === Page 1: Lens & AI Search (only shown when switching to Lens) ===
+        lens_page = QWidget()
+        lens_page.setObjectName("TabPage")
+        lens_layout = QVBoxLayout(lens_page)
+        lens_layout.setContentsMargins(0, 0, 0, 0)
+        lens_layout.setSpacing(8)
+
+        lens_top = QHBoxLayout()
+        lens_top.setSpacing(7)
+
+        self._lens_btn = QPushButton("Open in Google Lens")
+        self._lens_btn.setObjectName("ActionPrimary")
+        self._lens_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._lens_btn.setToolTip("Copy image to clipboard and open Google Lens")
+        self._lens_btn.clicked.connect(self._open_google_lens)
+        lens_top.addWidget(self._lens_btn, 1)
+
+        lens_save = QPushButton("Save")
+        lens_save.setObjectName("ActionBtn")
+        lens_save.setCursor(Qt.CursorShape.PointingHandCursor)
+        lens_save.clicked.connect(self._save_image)
+        lens_top.addWidget(lens_save)
+        lens_layout.addLayout(lens_top)
+
         chips = QHBoxLayout()
         chips.setSpacing(6)
         for label, prompt in (
@@ -460,20 +670,31 @@ class ResultPanel(QWidget):
             chip.clicked.connect(lambda _checked=False, p=prompt: self._ask_ai(p, reset_history=True))
             chips.addWidget(chip)
         chips.addStretch(1)
-        layout.addLayout(chips)
+        lens_layout.addLayout(chips)
 
-        # Answer / OCR area
         self._answer_view = QTextBrowser()
         self._answer_view.setObjectName("AnswerView")
         self._answer_view.setOpenExternalLinks(True)
-        self._answer_view.setMinimumHeight(110)
-        self._answer_view.setMaximumHeight(260)
+        self._answer_view.setMinimumHeight(108)
+        self._answer_view.setMaximumHeight(220)
         self._answer_view.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
-        layout.addWidget(self._answer_view)
+        if self._cfg.has_ai_ready():
+            self._answer_view.setHtml(
+                '<div style="color:#D4D4D8;line-height:1.45;">'
+                'Click <b style="color:#FFFFFF;">Open in Google Lens</b>, pick a quick chip above, or ask anything below.'
+                '</div>'
+            )
+        else:
+            self._answer_view.setHtml(
+                '<div style="color:#D4D4D8;line-height:1.45;">'
+                'Click <b style="color:#FFFFFF;">Open in Google Lens</b> to search visually.<br><br>'
+                'Want instant AI answers here? Open <b style="color:#FFFFFF;">Settings</b> (⚙) and add a free Gemini API key.'
+                '</div>'
+            )
+        lens_layout.addWidget(self._answer_view)
 
-        # Error / Settings recovery row (stacked cleanly so long URLs never clip buttons)
+        # Error / Settings recovery box (stacked cleanly so long URLs never clip)
         self._error_box = QWidget()
-        self._error_box.setObjectName("ErrorBox")
         err_layout = QVBoxLayout(self._error_box)
         err_layout.setContentsMargins(0, 0, 0, 0)
         err_layout.setSpacing(6)
@@ -493,26 +714,25 @@ class ResultPanel(QWidget):
         err_btn_row.addWidget(fix_btn)
         err_layout.addLayout(err_btn_row)
         self._error_box.hide()
-        layout.addWidget(self._error_box)
+        lens_layout.addWidget(self._error_box)
 
         # Sources row (Gemini Search Grounding citations)
         self._sources_scroll = QScrollArea()
         self._sources_scroll.setWidgetResizable(True)
         self._sources_scroll.setFrameShape(QFrame.Shape.NoFrame)
-        self._sources_scroll.setFixedHeight(34)
+        self._sources_scroll.setFixedHeight(32)
         self._sources_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._sources_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._sources_scroll.setStyleSheet("background: transparent;")
+        self._sources_scroll.setObjectName("TabPage")
         self._sources_inner = QWidget()
-        self._sources_inner.setStyleSheet("background: transparent;")
+        self._sources_inner.setObjectName("TabPage")
         self._sources_layout = QHBoxLayout(self._sources_inner)
         self._sources_layout.setContentsMargins(0, 0, 0, 0)
         self._sources_layout.setSpacing(6)
         self._sources_scroll.setWidget(self._sources_inner)
         self._sources_scroll.hide()
-        layout.addWidget(self._sources_scroll)
+        lens_layout.addWidget(self._sources_scroll)
 
-        # Follow-up input row
         ask_row = QHBoxLayout()
         ask_row.setSpacing(6)
         self._ask_input = QLineEdit()
@@ -526,32 +746,92 @@ class ResultPanel(QWidget):
         self._send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._send_btn.clicked.connect(self._on_ask_submitted)
         ask_row.addWidget(self._send_btn)
-        layout.addLayout(ask_row)
+        lens_layout.addLayout(ask_row)
 
-        # Initial content state
-        if self._cfg.has_ai_ready() and self._cfg.auto_analyze:
-            self._ask_ai(
-                "Identify and explain what is in this selection concisely.",
-                reset_history=True,
-            )
-        elif not self._cfg.has_ai_ready():
-            self._answer_view.setHtml(
-                '<div style="color:#94A3B8;line-height:1.45;">'
-                '<b style="color:#E2E8F0;">Ready to search.</b> '
-                'Click <b>Google Lens</b>, <b>Copy Text</b> (offline OCR), or <b>Save</b> right now.<br><br>'
-                'Want instant AI answers inside this popup? Open <b>Settings</b> (⚙) and add a '
-                'free <b>Gemini API key</b> (or OpenAI / Ollama endpoint).'
-                '</div>'
-            )
-        else:
-            self._answer_view.setHtml(
-                '<div style="color:#94A3B8;">Pick a chip above or ask a question below to analyze this selection.</div>'
-            )
+        self._stack.addWidget(lens_page)
+        self._stack.setCurrentIndex(0)
+
+    def _on_tab_changed(self, index: int) -> None:
+        # Smooth, sluggish opacity cross-fade into the new tab; remove effect on settle
+        # so child buttons keep crisp opaque QSS rendering on translucent Acrylic glass.
+        if self._fade_anim is not None:
+            self._fade_anim.stop()
+
+        fx = QGraphicsOpacityEffect(self._stack)
+        fx.setOpacity(1.0)
+        self._stack.setGraphicsEffect(fx)
+
+        fade_out = QPropertyAnimation(fx, b"opacity", self)
+        fade_out.setDuration(190)
+        fade_out.setStartValue(1.0)
+        fade_out.setEndValue(0.12)
+        fade_out.setEasingCurve(QEasingCurve.Type.InCubic)
+
+        def _swap_and_fade_in() -> None:
+            if self._closed:
+                return
+            self._stack.setCurrentIndex(index)
+            self.adjustSize()
+
+            fade_in = QPropertyAnimation(fx, b"opacity", self)
+            fade_in.setDuration(460)
+            fade_in.setStartValue(0.12)
+            fade_in.setEndValue(1.0)
+            fade_in.setEasingCurve(QEasingCurve.Type.OutCubic)
+            fade_in.finished.connect(lambda: self._stack.setGraphicsEffect(None) if not self._closed else None)
+            self._fade_anim = fade_in
+            fade_in.start()
+
+            if index == 0:
+                self._run_ocr(open_search=False)
+            elif index == 1:
+                if self._cfg.has_ai_ready() and self._cfg.auto_analyze and not self._lens_ai_started:
+                    self._lens_ai_started = True
+                    self._show_toast("Analyzing selection with AI…", 8000, tone="info")
+                    self._ask_ai(
+                        "Identify and explain what is in this selection concisely.",
+                        reset_history=True,
+                    )
+                else:
+                    self._show_toast("Lens ready — click Open in Google Lens or ask AI.", 2600, tone="info")
+
+        fade_out.finished.connect(_swap_and_fade_in)
+        self._fade_anim = fade_out
+        fade_out.start()
 
     def update_config(self, cfg: AppConfig) -> None:
         self._cfg = cfg
         if cfg.has_ai_ready() and self._error_box.isVisible():
             self._error_box.hide()
+            self.adjustSize()
+
+    def _toggle_pin(self, pinned: bool) -> None:
+        self._pinned = pinned
+        try:
+            import ctypes
+            import ctypes.wintypes as wintypes
+
+            HWND_TOPMOST = -1
+            HWND_NOTOPMOST = -2
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_NOACTIVATE = 0x0010
+            hwnd = int(self.winId())
+            ctypes.windll.user32.SetWindowPos(
+                wintypes.HWND(hwnd),
+                wintypes.HWND(HWND_TOPMOST if pinned else HWND_NOTOPMOST),
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            )
+        except Exception:
+            pass
+        if pinned:
+            self._show_toast("Pinned above other windows.", 2200, tone="info")
+        else:
+            self._show_toast("Unpinned — clicking other apps moves this behind.", 2400, tone="info")
 
     def _position_near(self, anchor_global: QPoint) -> None:
         screen = QGuiApplication.screenAt(anchor_global) or QGuiApplication.primaryScreen()
@@ -560,7 +840,7 @@ class ResultPanel(QWidget):
             return
         avail = screen.availableGeometry()
         w = self.width()
-        h = max(self.sizeHint().height(), 420)
+        h = max(self.sizeHint().height(), 450)
         x = anchor_global.x() + 14
         y = anchor_global.y() - 24
         if x + w > avail.right() - 8:
@@ -582,7 +862,12 @@ class ResultPanel(QWidget):
             self._toast_timer.start(duration_ms)
 
     def _hide_toast(self) -> None:
-        self._toast.setText("Tip: Click Copy Text (offline OCR) or Google Lens.")
+        default_msg = (
+            "Copy Text active — switch to Lens for visual or AI search."
+            if self._mode_switch.current_index() == 0
+            else "Lens ready — click Open in Google Lens or ask AI."
+        )
+        self._toast.setText(default_msg)
         self._toast.setProperty("tone", "idle")
         self._toast.style().unpolish(self._toast)
         self._toast.style().polish(self._toast)
@@ -610,9 +895,9 @@ class ResultPanel(QWidget):
             return
         try:
             self._image.save(file_path, format="PNG")
-            self._show_toast(f"Saved to {Path(file_path).name}")
+            self._show_toast(f"Saved to {Path(file_path).name}", tone="success")
         except OSError as exc:
-            self._show_toast(f"Could not save file: {exc}", 4500)
+            self._show_toast(f"Could not save file: {exc}", 4500, tone="error")
 
     def _start_worker(
         self,
@@ -641,15 +926,21 @@ class ResultPanel(QWidget):
         worker.start()
 
     def _run_ocr(self, open_search: bool) -> None:
+        if self._closed:
+            return
         if self._ocr_text is not None:
             self._handle_ocr_result(self._ocr_text, open_search)
             return
+        if self._ocr_running:
+            return
 
+        self._ocr_running = True
         self._ocr_btn.setEnabled(False)
         self._search_btn.setEnabled(False)
-        self._show_toast("Reading text with offline Windows OCR…", 10000)
+        self._show_toast("Reading text with offline OCR…", 10000, tone="info")
 
         def _done(text_obj: object) -> None:
+            self._ocr_running = False
             self._ocr_btn.setEnabled(True)
             self._search_btn.setEnabled(True)
             text = str(text_obj or "").strip()
@@ -657,27 +948,30 @@ class ResultPanel(QWidget):
             self._handle_ocr_result(text, open_search)
 
         def _fail(msg: str) -> None:
+            self._ocr_running = False
             self._ocr_btn.setEnabled(True)
             self._search_btn.setEnabled(True)
-            self._show_toast(f"OCR failed: {msg}", 4500, tone="error")
+            self._ocr_view.setHtml(f'<div style="color:#FECACA;">OCR failed: {html.escape(msg)}</div>')
+            self._show_toast("OCR failed — try Lens tab.", 4500, tone="error")
 
         self._start_worker(lambda: run_windows_ocr(self._image), _done, _fail)
 
     def _handle_ocr_result(self, text: str, open_search: bool) -> None:
         if not text:
-            self._show_toast("No readable text found in this selection.")
+            self._ocr_view.setHtml(
+                '<div style="color:#D4D4D8;">No readable text found in this crop. '
+                'Switch to <b style="color:#FFFFFF;">Lens</b> for visual search.</div>'
+            )
+            self._show_toast("No text detected — try Lens tab.", tone="info")
             return
         clipboard = QGuiApplication.clipboard()
         if clipboard is not None:
             clipboard.setText(text)
-        if not self._history:
-            self._answer_view.setLineWrapMode(QTextBrowser.LineWrapMode.NoWrap)
-            self._answer_view.setHtml(
-                '<div style="color:#94A3B8;font-size:8pt;margin-bottom:6px;">Extracted text (copied with indentation):</div>'
-                '<pre style="color:#F1F5F9;font-family:Consolas,\'Cascadia Mono\',monospace;'
-                'font-size:8.8pt;margin:0;">'
-                f'{html.escape(text)}</pre>'
-            )
+        self._ocr_view.setHtml(
+            '<pre style="color:#FFFFFF;font-family:Consolas,\'Cascadia Mono\',monospace;'
+            'font-size:8.9pt;margin:0;line-height:1.45;">'
+            f'{html.escape(text)}</pre>'
+        )
         if open_search:
             compact_query = " ".join(text.split())[:300]
             query = urllib.parse.quote_plus(compact_query)
@@ -726,6 +1020,8 @@ class ResultPanel(QWidget):
                 self._history.append((self._pending_prompt, resp.text))
             self._pending_prompt = None
             self._render_conversation(resp.citations)
+            if self._mode_switch.current_index() == 1:
+                self._show_toast("AI answer ready.", 2200, tone="success")
 
         def _fail(msg: str) -> None:
             self._loading_timer.stop()
@@ -737,7 +1033,8 @@ class ResultPanel(QWidget):
                 self._render_conversation([])
             else:
                 self._answer_view.setHtml(
-                    '<div style="color:#94A3B8;">Could not get an AI response. You can still use <b>Google Lens</b> or <b>Copy Text</b> above.</div>'
+                    '<div style="color:#D4D4D8;">Could not get an AI response. '
+                    'You can still click <b style="color:#FFFFFF;">Open in Google Lens</b> above.</div>'
                 )
             self.adjustSize()
 
@@ -751,11 +1048,10 @@ class ResultPanel(QWidget):
         self._dots = (self._dots + 1) % 4
         dots = "." * self._dots
         self._answer_view.setHtml(
-            f'<div style="color:#93C5FD;font-weight:500;">Analyzing selection{dots}</div>'
+            f'<div style="color:#E4E4E7;font-weight:500;">Analyzing selection{dots}</div>'
         )
 
     def _render_conversation(self, citations: list[Citation]) -> None:
-        self._answer_view.setLineWrapMode(QTextBrowser.LineWrapMode.WidgetWidth)
         if len(self._history) == 1:
             html_body = _markdown_to_safe_html(self._history[0][1])
         else:
@@ -763,8 +1059,8 @@ class ResultPanel(QWidget):
             for idx, (q, a) in enumerate(self._history):
                 if idx > 0:
                     blocks.append(
-                        f'<div style="color:#93C5FD;font-weight:600;margin-top:10px;padding-top:8px;'
-                        f'border-top:1px solid #1E293B;">You: {html.escape(q)}</div>'
+                        f'<div style="color:#FFFFFF;font-weight:600;margin-top:10px;padding-top:8px;'
+                        f'border-top:1px solid rgba(255,255,255,0.12);">You: {html.escape(q)}</div>'
                     )
                 blocks.append(f'<div style="margin-top:4px;">{_markdown_to_safe_html(a)}</div>')
             html_body = "".join(blocks)
@@ -821,8 +1117,15 @@ class ResultPanel(QWidget):
             self._drag_offset = None
         super().mouseReleaseEvent(event)
 
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        self._glass_applied = apply_frosted_glass(
+            self, backdrop="acrylic", tint_aabbggrr=0x78060608
+        )
+
     def closeEvent(self, event) -> None:  # noqa: N802
         self._closed = True
+        self._init_ocr_timer.stop()
         self._loading_timer.stop()
         self._toast_timer.stop()
         super().closeEvent(event)

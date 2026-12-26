@@ -15,74 +15,116 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QVBoxLayout,
+    QWidget,
 )
 
 from config import AppConfig, DEFAULT_MODEL_BY_PROVIDER, save_config
+from glass import apply_frosted_glass
 from hotkey import parse_hotkey
 from tray import create_halo_icon
 
 
+_CHECK_ICON_PATH = (Path(__file__).resolve().parent / "assets" / "check.png").as_posix()
+
 _DIALOG_STYLE = """
 QDialog {
-    background-color: #0D111A;
-    color: #E2E8F0;
+    background: transparent;
+    color: #F4F4F5;
     font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
 }
+QWidget#DialogRoot {
+    background-color: qlineargradient(
+        x1:0, y1:0, x2:0, y2:1,
+        stop:0 rgba(20, 20, 24, 152),
+        stop:0.18 rgba(10, 10, 13, 146),
+        stop:1 rgba(6, 6, 8, 160)
+    );
+    border: 1px solid rgba(255, 255, 255, 0.16);
+    border-radius: 8px;
+}
 QLabel {
-    color: #CBD5E1;
+    color: #D4D4D8;
     font-size: 9.2pt;
+    background: transparent;
 }
 QLabel#HeaderTitle {
-    color: #F8FAFC;
+    color: #FFFFFF;
     font-size: 13pt;
     font-weight: 600;
 }
 QLabel#MutedNote {
-    color: #94A3B8;
-    font-size: 8.3pt;
+    color: #A1A1AA;
+    font-size: 8.2pt;
 }
 QLineEdit, QComboBox {
-    background-color: #141B29;
-    color: #F8FAFC;
-    border: 1px solid #27344A;
+    background-color: rgba(255, 255, 255, 0.06);
+    color: #FAFAFA;
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 8px;
-    padding: 6px 10px;
+    padding: 7px 10px;
     font-size: 9.2pt;
+    selection-background-color: #3F3F46;
+}
+QLineEdit:hover, QComboBox:hover {
+    border: 1px solid rgba(255, 255, 255, 0.22);
 }
 QLineEdit:focus, QComboBox:focus {
-    border: 1px solid #60A5FA;
+    background-color: rgba(255, 255, 255, 0.09);
+    border: 1px solid rgba(255, 255, 255, 0.50);
+}
+QComboBox::drop-down {
+    border: none;
+    width: 24px;
 }
 QComboBox QAbstractItemView {
-    background-color: #141B29;
-    color: #F8FAFC;
-    border: 1px solid #27344A;
-    selection-background-color: #2563EB;
+    background-color: #111113;
+    color: #FAFAFA;
+    border: 1px solid #2E2E32;
+    selection-background-color: #27272A;
+    outline: 0;
 }
 QCheckBox {
-    color: #E2E8F0;
+    color: #E4E4E7;
     spacing: 8px;
-    font-size: 9.2pt;
+    font-size: 9.1pt;
+    background: transparent;
+}
+QCheckBox::indicator {
+    width: 16px;
+    height: 16px;
+    border-radius: 4px;
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    background-color: rgba(255, 255, 255, 0.04);
+}
+QCheckBox::indicator:checked {
+    background-color: #F4F4F5;
+    border: 1px solid #FFFFFF;
+    image: url(__CHECK_ICON__);
 }
 QPushButton#PrimaryBtn {
-    background-color: #2563EB;
-    color: #FFFFFF;
-    border: 1px solid #3B82F6;
+    background-color: #F4F4F5;
+    color: #09090B;
+    border: 1px solid #FFFFFF;
     border-radius: 8px;
     padding: 7px 18px;
     font-weight: 600;
 }
 QPushButton#PrimaryBtn:hover {
-    background-color: #3B82F6;
+    background-color: #FFFFFF;
+}
+QPushButton#PrimaryBtn:pressed {
+    background-color: #D4D4D8;
 }
 QPushButton#SecondaryBtn {
-    background-color: #161F30;
-    color: #E2E8F0;
-    border: 1px solid #27344A;
+    background-color: rgba(255, 255, 255, 0.06);
+    color: #E4E4E7;
+    border: 1px solid rgba(255, 255, 255, 0.12);
     border-radius: 8px;
     padding: 7px 16px;
 }
 QPushButton#SecondaryBtn:hover {
-    background-color: #1F2B42;
+    background-color: rgba(255, 255, 255, 0.12);
+    color: #FFFFFF;
 }
 """
 
@@ -130,11 +172,20 @@ class SettingsDialog(QDialog):
         self._cfg = AppConfig(**cfg.to_dict())
         self.setWindowTitle("Circle to Search — Settings")
         self.setWindowIcon(create_halo_icon(64))
-        self.setMinimumWidth(450)
-        self.setStyleSheet(_DIALOG_STYLE)
+        self.setMinimumWidth(460)
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setStyleSheet(_DIALOG_STYLE.replace("__CHECK_ICON__", _CHECK_ICON_PATH))
+        apply_frosted_glass(self, backdrop="acrylic", tint_aabbggrr=0x7C060608)
 
-        root = QVBoxLayout(self)
-        root.setContentsMargins(20, 18, 20, 18)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+
+        root_container = QWidget()
+        root_container.setObjectName("DialogRoot")
+        outer.addWidget(root_container)
+
+        root = QVBoxLayout(root_container)
+        root.setContentsMargins(22, 20, 22, 20)
         root.setSpacing(14)
 
         header = QLabel("Circle to Search Settings")
@@ -155,8 +206,8 @@ class SettingsDialog(QDialog):
         form.addRow("Global hotkey:", self._hotkey_edit)
 
         self._mode_combo = QComboBox()
-        self._mode_combo.addItem("Freehand Circle (Shift for Box)", "circle")
-        self._mode_combo.addItem("Box Drag (Shift for Circle)", "box")
+        self._mode_combo.addItem("Rectangle Crop (Shift for Circle)", "box")
+        self._mode_combo.addItem("Freehand Circle (Shift for Rectangle)", "circle")
         idx = self._mode_combo.findData(self._cfg.default_mode)
         if idx >= 0:
             self._mode_combo.setCurrentIndex(idx)
@@ -194,7 +245,7 @@ class SettingsDialog(QDialog):
         self._grounding_chk.setChecked(self._cfg.use_grounding)
         root.addWidget(self._grounding_chk)
 
-        self._auto_chk = QCheckBox("Automatically analyze selection when popup opens")
+        self._auto_chk = QCheckBox("Auto-run AI when opening the Lens tab")
         self._auto_chk.setChecked(self._cfg.auto_analyze)
         root.addWidget(self._auto_chk)
 
@@ -229,6 +280,10 @@ class SettingsDialog(QDialog):
         root.addLayout(btns)
 
         self._sync_provider_fields(initial=True)
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        apply_frosted_glass(self, backdrop="acrylic", tint_aabbggrr=0x7C060608)
 
     def _on_provider_changed(self) -> None:
         self._sync_provider_fields(initial=False)

@@ -14,9 +14,9 @@ def create_halo_icon(size: int = 64) -> QIcon:
     p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
     center = QPointF(size / 2, size / 2)
-    # Dark badge backing for clear contrast on light & dark Windows taskbars
+    # True black obsidian badge backing for crisp contrast on light & dark taskbars
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor("#0F172A"))
+    p.setBrush(QColor("#09090B"))
     p.drawEllipse(center, size * 0.46, size * 0.46)
 
     # Prismatic ring
@@ -58,9 +58,9 @@ class TrayManager(QSystemTrayIcon):
         menu.setStyleSheet(
             """
             QMenu {
-                background-color: #0F141F;
-                color: #F1F5F9;
-                border: 1px solid #263248;
+                background-color: #0B0B0D;
+                color: #F4F4F5;
+                border: 1px solid #27272A;
                 border-radius: 10px;
                 padding: 6px;
                 font-family: "Segoe UI Variable", "Segoe UI", sans-serif;
@@ -71,12 +71,12 @@ class TrayManager(QSystemTrayIcon):
                 border-radius: 6px;
             }
             QMenu::item:selected {
-                background-color: #1E293B;
+                background-color: #27272A;
                 color: #FFFFFF;
             }
             QMenu::separator {
                 height: 1px;
-                background: #1F2A3E;
+                background: #1F1F23;
                 margin: 5px 8px;
             }
             """

@@ -30,7 +30,7 @@ class AppConfig:
     model: str = "gemini-flash-lite-latest"
     use_grounding: bool = False
     auto_analyze: bool = True
-    default_mode: str = "circle"  # "circle" | "box"
+    default_mode: str = "box"  # "box" | "circle"
     show_overlay_hint: bool = True
 
     def effective_api_key(self) -> str:

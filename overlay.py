@@ -307,7 +307,7 @@ class CircleOverlay(QWidget):
                 cutout_path.addRoundedRect(active_rect, 14, 14)
             dim_path = dim_path.subtracted(cutout_path)
 
-        painter.fillPath(dim_path, QColor(8, 12, 22, 118))
+        painter.fillPath(dim_path, QColor(0, 0, 0, 132))
 
         # Subtle prismatic screen-border halo (very soft, Android Circle to Search cue)
         edge_alpha = 70 + int(22 * math.sin(self._phase))
@@ -412,10 +412,10 @@ class CircleOverlay(QWidget):
         bx = max(8.0, min(self.width() - tw - 8.0, rect.center().x() - tw / 2))
         by = rect.bottom() + 10 if rect.bottom() + th + 16 < self.height() else rect.top() - th - 10
         badge = QRectF(bx, by, tw, th)
-        painter.setPen(QPen(QColor(255, 255, 255, 45), 1))
-        painter.setBrush(QColor(12, 16, 26, 215))
+        painter.setPen(QPen(QColor(255, 255, 255, 42), 1))
+        painter.setBrush(QColor(10, 10, 12, 220))
         painter.drawRoundedRect(badge, 11, 11)
-        painter.setPen(QColor(235, 242, 255))
+        painter.setPen(QColor(244, 244, 245))
         painter.drawText(badge, Qt.AlignmentFlag.AlignCenter, label)
 
     def _paint_release_halo(self, painter: QPainter, rect: QRectF) -> None:
@@ -443,11 +443,11 @@ class CircleOverlay(QWidget):
         painter.drawRoundedRect(rect, 14, 14)
 
     def _paint_hint_pill(self, painter: QPainter) -> None:
-        mode_text = "Box mode" if self._using_box else "Circle mode"
+        mode_text = "Rectangle mode" if self._using_box else "Circle mode"
         if self._hint_message:
             text = self._hint_message
         else:
-            other_mode = "circle" if self._using_box else "box"
+            other_mode = "circle" if self._using_box else "rectangle"
             text = f"{mode_text}  ·  Drag to search  ·  Shift for {other_mode}  ·  Esc to cancel"
 
         font = QFont("Segoe UI Variable", 9, QFont.Weight.DemiBold)
@@ -473,8 +473,8 @@ class CircleOverlay(QWidget):
 
         pill_x = max(8.0, min(self.width() - tw - 8.0, cx - tw / 2))
         pill = QRectF(pill_x, top_y, tw, th)
-        painter.setPen(QPen(QColor(255, 255, 255, 42), 1))
-        painter.setBrush(QColor(13, 17, 26, 224))
+        painter.setPen(QPen(QColor(255, 255, 255, 40), 1))
+        painter.setBrush(QColor(10, 10, 12, 224))
         painter.drawRoundedRect(pill, 18, 18)
 
         # Glowing mini halo indicator dot inside pill
